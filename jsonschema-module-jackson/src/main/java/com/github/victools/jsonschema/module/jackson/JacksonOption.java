@@ -101,5 +101,11 @@ public enum JacksonOption {
      *
      * @since 4.28.0
      */
-    JSONIDENTITY_REFERENCE_ALWAYS_AS_ID;
+    JSONIDENTITY_REFERENCE_ALWAYS_AS_ID,
+    /**
+     * Use this option to exclude fields from JSON views by default.
+     * @see com.fasterxml.jackson.databind.MapperFeature#DEFAULT_VIEW_INCLUSION
+     */
+    DEFAULT_VIEW_EXCLUSION;
+
 }

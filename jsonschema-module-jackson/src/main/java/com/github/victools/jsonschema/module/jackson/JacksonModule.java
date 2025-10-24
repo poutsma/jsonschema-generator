@@ -24,10 +24,13 @@ import com.fasterxml.jackson.annotation.JsonClassDescription;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonPropertyDescription;
 import com.fasterxml.jackson.annotation.JsonUnwrapped;
+import com.fasterxml.jackson.databind.AnnotationIntrospector;
 import com.fasterxml.jackson.databind.BeanDescription;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.PropertyNamingStrategy;
+import com.fasterxml.jackson.databind.SerializationConfig;
 import com.fasterxml.jackson.databind.annotation.JsonNaming;
+import com.fasterxml.jackson.databind.introspect.BeanPropertyDefinition;
 import com.github.victools.jsonschema.generator.AnnotationHelper;
 import com.github.victools.jsonschema.generator.FieldScope;
 import com.github.victools.jsonschema.generator.MemberScope;
@@ -64,6 +67,7 @@ public class JacksonModule implements Module {
     private ObjectMapper objectMapper;
     private final Map<Class<?>, BeanDescription> beanDescriptions = Collections.synchronizedMap(new HashMap<>());
     private final Map<Class<?>, PropertyNamingStrategy> namingStrategies = Collections.synchronizedMap(new HashMap<>());
+    private Class<?> viewClass;
 
     /**
      * Constructor, without any additional options.
@@ -81,6 +85,18 @@ public class JacksonModule implements Module {
      */
     public JacksonModule(JacksonOption... options) {
         this.options = options == null ? Collections.emptySet() : new HashSet<>(Arrays.asList(options));
+    }
+
+    /**
+     * Configures the view class to be considered when generating the schema.
+     *
+     * @see com.fasterxml.jackson.annotation.JsonView
+     * @param viewClass the serialization view class to use
+     * @return this module instance (for chaining)
+     */
+    public JacksonModule forView(Class<?> viewClass) {
+        this.viewClass = viewClass;
+        return this;
     }
 
     @Override
@@ -292,8 +308,8 @@ public class JacksonModule implements Module {
         HierarchicType topMostHierarchyType = field.getDeclaringTypeMembers().allTypesAndOverrides().get(0);
         BeanDescription beanDescription = this.getBeanDescriptionForClass(topMostHierarchyType.getType());
         // some kinds of field ignorals are only available via an annotation introspector
-        Set<String> ignoredProperties = this.objectMapper.getSerializationConfig().getAnnotationIntrospector()
-                .findPropertyIgnoralByName(null, beanDescription.getClassInfo()).getIgnored();
+        AnnotationIntrospector annotationIntrospector = this.objectMapper.getSerializationConfig().getAnnotationIntrospector();
+        Set<String> ignoredProperties = annotationIntrospector.findPropertyIgnoralByName(null, beanDescription.getClassInfo()).getIgnored();
         String declaredName = field.getDeclaredName();
         if (ignoredProperties.contains(declaredName)) {
             return true;
@@ -301,9 +317,37 @@ public class JacksonModule implements Module {
         // @since 4.37.0 also consider overridden property name as it may match the getter method
         String fieldName = field.getName();
         // other kinds of field ignorals are handled implicitly, i.e. are only available by way of being absent
-        return beanDescription.findProperties().stream()
-                .noneMatch(propertyDefinition -> declaredName.equals(propertyDefinition.getInternalName())
-                        || fieldName.equals(propertyDefinition.getInternalName()));
+        BeanPropertyDefinition propertyDefinition = beanDescription.findProperties().stream()
+                .filter(def -> declaredName.equals(def.getInternalName()) || fieldName.equals(def.getInternalName()))
+                .findFirst()
+                .orElse(null);
+        if (propertyDefinition == null) {
+            return true;
+        }
+        // Check if the field should be filtered based on the active view
+        return this.viewClass != null && !isFieldIncludedInView(field, propertyDefinition, annotationIntrospector);
+    }
+
+    /**
+     * Check if a field is included in the active view.
+     *
+     * @param field field to check
+     * @param propertyDefinition property definition for the field
+     * @param annotationIntrospector annotation introspector to use
+     * @return true if the field should be included, false if it should be filtered out
+     */
+    private boolean isFieldIncludedInView(FieldScope field, BeanPropertyDefinition propertyDefinition,
+                                          AnnotationIntrospector annotationIntrospector) {
+        Class<?>[] views = annotationIntrospector.findViews(propertyDefinition.getPrimaryMember());
+        if (views == null) {
+            return !this.options.contains(JacksonOption.DEFAULT_VIEW_EXCLUSION);
+        }
+        for (Class<?> view : views) {
+            if (view.isAssignableFrom(this.viewClass)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
